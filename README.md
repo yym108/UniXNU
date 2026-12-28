@@ -1,3 +1,13 @@
+> **Xiaomi Pad 7 Pro (`muyu`, SM8635) macOS 27.3 Fork — Branch `muyu-local`**
+>
+> Companion build & bootloader repository for [yym108/UniXNU-muyu](https://github.com/yym108/UniXNU-muyu) (forked from [TongHuaQWQ/UniXNU](https://github.com/TongHuaQWQ/UniXNU) `macos`).
+> - **`MuyuBoot` UFS-First Discovery (`UniXNUPkg`)**: Loads `EFI/UniXNU/unixnu.toml` from the validated UFS `MUYUBOOT` window first, with immutable inline `MUYUESP` fallback.
+> - **Toolchain & Data Seed**: Xcode 27 `ld_prime` compatibility (`arm64e-threaded-starts.patch`) and 56 GiB `seed-data-grow.py` support.
+>
+> 配套主仓库与完整说明见 **[yym108/UniXNU-muyu](https://github.com/yym108/UniXNU-muyu)**。
+
+---
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">

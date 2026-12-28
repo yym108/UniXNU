@@ -34,6 +34,14 @@ arm64e 的公开源码构建方法及当前链接、运行时限制见[公开源
 走零拷贝 DMA，每条命令最多 1 MiB。在参考板型上，每项读取测试都不低于主线
 Linux 驱动，见 [UFS 性能](/zh/porting/ufs#performance)。
 
+## Muyu 启动介质
+
+在小米平板 7 Pro 的 26C5035r 移植中，设备分支在发布已验证的根卷并恢复持久化
+Data 后，检查实际 LUN、GPT、SHNGROOT 和 SHNGDATA 布局。只有检查通过才发布独立的
+`MUYUBOOT`。该设备只能读写 `linux` 分区内 `[0x500000000, 0x520000000)` 的
+512 MiB 窗口。直接在整个子设备上使用 4 KiB 扇区的 FAT32，不建分区表。
+UEFI 仍以只读方式提供同一窗口。
+
 ## Wi-Fi DMA 窗口
 
 WCN7850 DMA 窗口为 128 MiB，IOVA 从 0x10000000 起，使用独立

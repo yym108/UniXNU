@@ -317,6 +317,13 @@ UniXNUReadFile (
   );
 
 BOOLEAN
+UniXNURegularFile (
+  IN EFI_HANDLE    Volume,
+  IN CONST CHAR16  *Path,
+  IN UINT64        MaxBytes
+  );
+
+BOOLEAN
 UniXNUFileExists (
   IN EFI_HANDLE    Volume,
   IN CONST CHAR16  *Path

@@ -40,6 +40,15 @@ buffers are transferred by zero-copy DMA of up to 1 MiB per command. On the
 reference board every read test matches or exceeds the mainline Linux driver;
 see [UFS performance](/porting/ufs#performance).
 
+## Muyu boot media
+
+On the Xiaomi Pad 7 Pro 26C5035r port, the device fork can publish a separate
+`MUYUBOOT` after verified root publication and persistent Data resume. It
+checks the live LUN, GPT, SHNGROOT and SHNGDATA layout. Only the 512 MiB
+range `[0x500000000, 0x520000000)` within `linux` is writable through this
+device. The whole medium uses 4 KiB FAT32 sectors, without a partition map.
+UEFI continues to expose the same window read-only.
+
 ## Wi-Fi DMA window
 
 The WCN7850 DMA window maps 128 MiB at IOVA 0x10000000 using 64 two-MiB

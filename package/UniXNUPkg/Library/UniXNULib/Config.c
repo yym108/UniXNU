@@ -10,6 +10,7 @@
 #include "Internal.h"
 
 #include <Library/FdtLib.h>
+#include <Protocol/MuyuBoot.h>
 
 //
 // UniXNU targets AArch64 UEFI only.
@@ -1525,6 +1526,54 @@ TryVolume (
   return TRUE;
 }
 
+STATIC
+BOOLEAN
+TryMuyuWindow (
+  IN MUYU_BOOT_PROTOCOL  *Boot,
+  OUT UNIXNU_CONFIG      *Config
+  )
+{
+  UNIXNU_ENTRY  *Entry;
+
+  if ((Boot->Window == NULL) ||
+      !UniXNURegularFile (Boot->Window, (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath), SIZE_64KB) ||
+      !TryVolume (Config, Boot->Window) || Config->Error[0] || (Config->DefaultIndex >= Config->EntryCount)) {
+    return FALSE;
+  }
+
+  Entry = &Config->Entries[Config->DefaultIndex];
+  return (Entry->Type == UniXNUEntryXnu) && (Entry->Confirm == NULL) &&
+         UniXNURegularFile (Boot->Window, Entry->Path, SIZE_512MB) &&
+         ((Entry->Initrd == NULL) || UniXNURegularFile (Boot->Window, Entry->Initrd, SIZE_512MB));
+}
+
+STATIC
+BOOLEAN
+LoadMuyu (
+  IN MUYU_BOOT_PROTOCOL  *Boot,
+  OUT UNIXNU_CONFIG      *Config
+  )
+{
+  STATIC struct {
+    VENDOR_DEVICE_PATH        Vendor;
+    EFI_DEVICE_PATH_PROTOCOL  End;
+  } Inline = {
+    { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof (VENDOR_DEVICE_PATH), 0 } }, MUYU_INLINE_DEVICE_GUID },
+    { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+  };
+  EFI_DEVICE_PATH_PROTOCOL  *Path;
+  EFI_HANDLE                Recovery;
+
+  if (TryMuyuWindow (Boot, Config)) {
+    return TRUE;
+  }
+
+  ZeroMem (Config, sizeof (*Config));
+  Path = &Inline.Vendor.Header;
+  return !EFI_ERROR (gBS->LocateDevicePath (&gEfiSimpleFileSystemProtocolGuid, &Path, &Recovery)) &&
+         IsDevicePathEnd (Path) && TryVolume (Config, Recovery);
+}
+
 VOID
 UniXNUConfigLoad (
   IN  EFI_HANDLE  ImageHandle,
@@ -1540,18 +1589,19 @@ UniXNUConfigLoad (
   TOML_NODE                  *Root;
   CHAR8                      Error[96];
   CHAR16                     Label[64];
+  EFI_GUID                   BootGuid = MUYU_BOOT_PROTOCOL_GUID;
+  MUYU_BOOT_PROTOCOL         *Boot = NULL;
 
   ZeroMem (Config, sizeof (*Config));
   Loaded = FALSE;
 
-  //
-  // The volume UniXNU was started from wins; then every other volume.
-  //
-  if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
+  if (!EFI_ERROR (gBS->LocateProtocol (&BootGuid, NULL, (VOID **)&Boot))) {
+    Loaded = LoadMuyu (Boot, Config);
+  } else if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
     Loaded = TryVolume (Config, Self->DeviceHandle);
   }
 
-  if (!Loaded && (Config->Error[0] == '\0')) {
+  if ((Boot == NULL) && !Loaded && (Config->Error[0] == '\0')) {
     Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
     if (!EFI_ERROR (Status)) {
       for (Index = 0; Index < Count && !Loaded && Config->Error[0] == '\0'; Index++) {
@@ -1563,7 +1613,12 @@ UniXNUConfigLoad (
   }
 
   if (Loaded) {
-    UnicodeSPrint (Label, sizeof (Label), L"config: %s", (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath));
+    if (Boot != NULL) {
+      UnicodeSPrint (Label, sizeof (Label), L"config: %s | UFS: %s",
+        (Config->Volume == Boot->Window) ? L"UFS" : L"MUYUESP", Boot->Stage);
+    } else {
+      UnicodeSPrint (Label, sizeof (Label), L"config: %s", (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath));
+    }
   } else {
     //
     // Built-in fallback. A parse error of a real file is kept in Error so the

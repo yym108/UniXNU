@@ -253,6 +253,32 @@ UniXNUReadFile (
 }
 
 BOOLEAN
+UniXNURegularFile (
+  IN EFI_HANDLE    Volume,
+  IN CONST CHAR16  *Path,
+  IN UINT64        MaxBytes
+  )
+{
+  EFI_FILE_PROTOCOL  *File;
+  EFI_FILE_INFO      *Info;
+  BOOLEAN            Valid;
+
+  if ((Path == NULL) || EFI_ERROR (OpenPath (Volume, Path, &File))) {
+    return FALSE;
+  }
+
+  Info = GetInfo (File);
+  File->Close (File);
+  if (Info == NULL) {
+    return FALSE;
+  }
+
+  Valid = !(Info->Attribute & EFI_FILE_DIRECTORY) && (Info->FileSize > 0) && (Info->FileSize <= MaxBytes);
+  FreePool (Info);
+  return Valid;
+}
+
+BOOLEAN
 UniXNUFileExists (
   IN EFI_HANDLE    Volume,
   IN CONST CHAR16  *Path

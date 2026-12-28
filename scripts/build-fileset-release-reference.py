@@ -157,14 +157,14 @@ def main():
     # the authenticated pointer of an undefined weak symbol fails the link. The private copy stubs them: this
     # comparison kernel never runs, the prelink step reads its layout.
     build_log = (output / f'{mode}-build.log').read_text(errors='replace')
-    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_rounds|boot_cache_input_capture))"', build_log, re.M)))
+    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|uke_[a-z0-9_]+|boot_log_rounds|boot_cache_input_capture))"', build_log, re.M)))
     if stub_names:
-        (output / 'native-stubs.c').write_text(''.join(f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore
+        (output / 'native-stubs.c').write_text(''.join(f'void {name[1:]}(void) {{}}\n' if name.startswith('_uke_') else f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore
         iphoneos = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
         subprocess.run(['xcrun', 'clang', '-arch', 'arm64e', '-mkernel', '-isysroot', iphoneos, '-c',
                         '-o', str(output / 'native-stubs.o'), str(output / 'native-stubs.c')], check=True)
         at = next(i for i, a in enumerate(args) if a.startswith('LD_KERNEL_ARCHIVES='))
-        args[at] += f' -Wl,-force_load,{output}/native-stubs.o'
+        args[at] += f' {output}/native-stubs.o'
     # Forced exports the built objects cannot provide: remove them from this private copy and link again
     # (the symbols are absent from the comparison kernel either way; the first link can stop exactly there,
     # and its file list is what names the objects that were built).

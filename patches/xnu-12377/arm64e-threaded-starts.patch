@@ -1,7 +1,7 @@
 diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
 --- a/makedefs/MakeInc.def
 +++ b/makedefs/MakeInc.def
-@@ -1121,9 +1121,17 @@
+@@ -1121,9 +1121,24 @@
  # arm64e specific linker flags that should be used only when linking the kernel
  # (and not the static kernel cache / kcgen)
  #
@@ -12,9 +12,16 @@ diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
 +else
 +# A standalone arm64e MH_EXECUTE boots without a kernel collection builder:
 +# arm_init rebases and signs __TEXT,__thread_starts, which only ld-classic emits.
++# On Xcode 27+ (where ld-classic was removed), non-booting reference/bootstrap links
++# fall back to empty subarch flags (no -kernel so -undefined,dynamic_lookup still works).
++LD_CLASSIC_PATH := $(shell $(XCRUN) -sdk $(SDKROOT) -find ld-classic 2>/dev/null)
++ifneq ($(LD_CLASSIC_PATH),)
 +LDFLAGS_KERNEL_ONLY_SUBARCH_arm64e = \
-+	-fuse-ld=$(shell $(XCRUN) -sdk $(SDKROOT) -find ld-classic) \
++	-fuse-ld=$(LD_CLASSIC_PATH) \
 +	-Wl,-threaded_starts_section
++else
++LDFLAGS_KERNEL_ONLY_SUBARCH_arm64e =
++endif
 +endif
  
  LDFLAGS_KERNEL_ONLY_SUBARCH_x86_64 = \

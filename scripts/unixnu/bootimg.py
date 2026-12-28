@@ -53,7 +53,7 @@ def patch_dtb(dtb, nodes, scratch):
         # the vendor DTB of this device ships /chosen, while the board's [[bootimg.dtb_node]] list asks
         # for /chosen because the runtime-merged tree it usually patches does not have it. Create only
         # what is missing; the property writes below update an existing node.
-        existing = subprocess.run([fdtget, '-l', str(work), node['path']],
+        existing = subprocess.run([fdtget, '-p', str(work), node['path']],
                                   capture_output=True).returncode == 0
         if not existing:
             run([fdtput, '-c', work, node['path']], capture=True)

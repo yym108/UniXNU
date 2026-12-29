@@ -1,0 +1,400 @@
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 9d423cf..3bdab46 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -148,7 +148,7 @@ static uint32_t sched_clutch_run_bucket_decr(sched_clutch_t, sched_bucket_t);
+ static boolean_t sched_clutch_thread_insert(sched_clutch_root_t, thread_t, integer_t);
+ static void sched_clutch_thread_remove_internal(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t, bool);
+ static void sched_clutch_thread_remove(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t);
+-static thread_t sched_clutch_hierarchy_thread_highest(sched_clutch_root_t, processor_t, thread_t, sched_clutch_traverse_mode_t);
++static thread_t sched_clutch_hierarchy_thread_highest(sched_clutch_root_t, processor_t, thread_t, sched_clutch_traverse_mode_t, processor_t *);
+ 
+ /* Clutch properties updates */
+ static uint32_t sched_clutch_root_urgency(sched_clutch_root_t);
+@@ -3120,7 +3120,8 @@ sched_clutch_hierarchy_thread_highest(
+ 	sched_clutch_root_t root_clutch,
+ 	processor_t processor,
+ 	thread_t _Nullable prev_thread,
+-	sched_clutch_traverse_mode_t mode)
++	sched_clutch_traverse_mode_t mode,
++	__unused processor_t *muyu_target)
+ {
+ 	assert(mode != SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY || prev_thread == NULL);
+ 	sched_clutch_hierarchy_locked_assert(root_clutch);
+@@ -3160,6 +3161,13 @@ sched_clutch_hierarchy_thread_highest(
+ 	if (mode == SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY ||
+ 	    (mode == SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT && highest_thread != processor->active_thread)) {
+ 		assert(mode != SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY || highest_thread != processor->active_thread);
++#if !__AMP__ && !CONFIG_SCHED_SMT && !SCHED_TEST_HARNESS
++		/* Only local selection supplies an out parameter. Never filter
++		 * preemption probes, shutdown drains or the private bound queue. */
++		if (muyu_target && (*muyu_target = muyu_defer_target(processor, highest_thread)) != PROCESSOR_NULL) {
++			return THREAD_NULL;
++		}
++#endif
+ 		sched_clutch_thread_remove(root_clutch, highest_thread, current_timestamp, SCHED_CLUTCH_BUCKET_OPTIONS_SAMEPRI_RR);
+ 	}
+ 
+@@ -3302,7 +3310,7 @@ static void
+ sched_clutch_processor_init(processor_t processor);
+ 
+ static thread_t
+-sched_clutch_processor_highest_thread(processor_t processor, sched_clutch_traverse_mode_t mode);
++sched_clutch_processor_highest_thread(processor_t processor, sched_clutch_traverse_mode_t mode, processor_t *muyu_target);
+ 
+ static thread_t
+ sched_clutch_choose_thread(processor_t processor, int priority, thread_t prev_thread, ast_t reason);
+@@ -3356,8 +3364,13 @@ const struct sched_dispatch_table sched_clutch_dispatch = {
+ 	.processor_runq_count                           = sched_clutch_runq_count,
+ 	.processor_bound_count                          = sched_clutch_processor_bound_count,
+ 	.multiple_psets_enabled                         = TRUE,
++#if !__AMP__ && !CONFIG_SCHED_SMT && !SCHED_TEST_HARNESS
++	.avoid_processor_enabled                        = TRUE,
++	.thread_avoid_processor                         = muyu_avoid_processor,
++#else
+ 	.avoid_processor_enabled                        = FALSE,
+ 	.thread_avoid_processor                         = NULL,
++#endif
+ 	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
+ 	.cpu_init_completed                             = NULL,
+ 	.thread_eligible_for_pset                       = NULL,
+@@ -3497,7 +3510,8 @@ sched_clutch_pri_greater_than_tiebreak(int pri_one, int pri_two, bool one_wins_t
+ static thread_t
+ sched_clutch_processor_highest_thread(
+ 	processor_t      processor,
+-	sched_clutch_traverse_mode_t mode)
++	sched_clutch_traverse_mode_t mode,
++	processor_t *muyu_target)
+ {
+ 	sched_clutch_root_t root_clutch = sched_clutch_processor_root_clutch(processor);
+ 	int clutch_pri = sched_clutch_root_priority(root_clutch);
+@@ -3533,7 +3547,10 @@ sched_clutch_processor_highest_thread(
+ 		if (root_clutch->scr_thr_count == 0) {
+ 			goto found_thread;
+ 		}
+-		next_thread = sched_clutch_hierarchy_thread_highest(root_clutch, processor, prev_thread_is_not_processor_bound ? prev_thread : NULL, mode);
++		next_thread = sched_clutch_hierarchy_thread_highest(root_clutch, processor, prev_thread_is_not_processor_bound ? prev_thread : NULL, mode, muyu_target);
++		if (muyu_target && *muyu_target) {
++			return THREAD_NULL;
++		}
+ 	} else {
+ 		if (bound_runq->count == 0 ||
+ 		    (prev_thread_is_processor_bound && sched_clutch_pri_greater_than_tiebreak(prev_thread->sched_pri, bound_runq->highq, processor->first_timeslice))) {
+@@ -3548,6 +3565,15 @@ found_thread:
+ 	return next_thread;
+ }
+ 
++#if !__AMP__ && !CONFIG_SCHED_SMT && !SCHED_TEST_HARNESS
++thread_t
++muyu_clutch_choose_thread(processor_t processor, thread_t prev, processor_t *target)
++{
++	return sched_clutch_processor_highest_thread(processor, prev ? SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT :
++	           SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY, target);
++}
++#endif
++
+ static thread_t
+ sched_clutch_choose_thread(
+ 	processor_t      processor,
+@@ -3556,7 +3582,7 @@ sched_clutch_choose_thread(
+ 	__unused ast_t            reason)
+ {
+ 	assert(prev_thread == NULL || prev_thread == processor->active_thread);
+-	return sched_clutch_processor_highest_thread(processor, prev_thread != NULL ? SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT : SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY);
++	return sched_clutch_processor_highest_thread(processor, prev_thread != NULL ? SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT : SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY, NULL);
+ }
+ 
+ static boolean_t
+@@ -3589,7 +3615,7 @@ static ast_t
+ sched_clutch_processor_csw_check(processor_t processor)
+ {
+ 	assert(processor->active_thread != NULL);
+-	thread_t runqueue_thread = sched_clutch_processor_highest_thread(processor, SCHED_CLUTCH_TRAVERSE_CHECK_PREEMPT);
++	thread_t runqueue_thread = sched_clutch_processor_highest_thread(processor, SCHED_CLUTCH_TRAVERSE_CHECK_PREEMPT, NULL);
+ 	if (runqueue_thread != processor->active_thread) {
+ 		/* Found a better thread to run */
+ 		if (sched_clutch_root_urgency(sched_clutch_processor_root_clutch(processor)) > 0 ||
+@@ -3654,7 +3680,7 @@ sched_clutch_processor_queue_shutdown(processor_t processor, struct pulled_threa
+ 	if (pset->online_processor_count == 0) {
+ 		while (sched_clutch_root_count(pset_clutch_root) > 0) {
+ 			thread_t thread = sched_clutch_hierarchy_thread_highest(
+-				pset_clutch_root, processor, NULL, SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY);
++				pset_clutch_root, processor, NULL, SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY, NULL);
+ 			pulled_thread_queue_enqueue(threadq, thread);
+ 		}
+ 	}
+@@ -4480,7 +4506,7 @@ sched_edge_processor_queue_shutdown(processor_t processor, struct pulled_thread_
+ 
+ 		while (sched_clutch_root_count(pset_clutch_root) > 0) {
+ 			thread_t thread = sched_clutch_hierarchy_thread_highest(pset_clutch_root,
+-			    processor, NULL, SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY);
++			    processor, NULL, SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY, NULL);
+ 			pulled_thread_queue_enqueue(threadq, thread);
+ 		}
+ 	}
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index b2aae03..0ace3e7 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -429,6 +429,10 @@ char sched_string[SCHED_STRING_MAX_LENGTH];
+ 
+ uint32_t sched_debug_flags = SCHED_DEBUG_FLAG_CHOOSE_PROCESSOR_TRACEPOINTS;
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++static bool muyu_prefer_fast_idle;
++#endif
++
+ /* Global flag which indicates whether Background Stepper Context is enabled */
+ static int cpu_throttle_enabled = 1;
+ 
+@@ -504,6 +508,12 @@ sched_init(void)
+ 	boolean_t direct_handoff = FALSE;
+ 	kprintf("Scheduler: Default of %s\n", SCHED(sched_name));
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++	/* Opt in only for muyu's 3+4+1 numbering. Zero or absent restores stock Clutch. */
++	int prime_cpu = 0;
++	muyu_prefer_fast_idle = PE_parse_boot_argn("edge-prime-cpu", &prime_cpu, sizeof(prime_cpu)) && prime_cpu == 7;
++#endif
++
+ 	if (!PE_parse_boot_argn("sched_pri_decay_limit", &sched_pri_decay_band_limit, sizeof(sched_pri_decay_band_limit))) {
+ 		/* No boot-args, check in device tree */
+ 		if (!PE_get_default("kern.sched_pri_decay_limit",
+@@ -2426,6 +2436,91 @@ __enum_closed_decl(thread_select_outcome_t, int, {
+ 	IDLE_SMT_PRIMARY_NOSMT  = 16,
+ });
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++/* Single locked pset. Keep the original hint for the stock search on a miss. */
++static inline bool
++muyu_fast_thread(thread_t thread)
++{
++	return muyu_prefer_fast_idle && thread->bound_processor == PROCESSOR_NULL &&
++	       (thread->sched_pri >= BASEPRI_RTQUEUES || thread->base_pri > BASEPRI_UTILITY);
++}
++
++static inline processor_t
++muyu_fast_idle_processor(processor_set_t pset, processor_t hint, thread_t thread)
++{
++	bool rt = thread->sched_pri >= BASEPRI_RTQUEUES;
++	/* CPU usage can decay sched_pri even for foreground work. Use base QoS. */
++	if (!muyu_fast_thread(thread)) {
++		return PROCESSOR_NULL;
++	}
++
++	cpumap_t idle = pset->cpu_state_map[PROCESSOR_IDLE] & pset_available_cpumap(pset);
++	cpumap_t preferred = idle & ~pset->perfcontrol_cpu_migration_bitmask & 0xf8u;
++	/* X4 first, then preserve A720 affinity within the remaining idle pool. */
++	while (preferred) {
++		int cpu = bit_test(preferred, 7) ? 7 : lsb_first(preferred);
++		if (cpu != 7 && hint != PROCESSOR_NULL && bit_test(preferred, hint->cpu_id)) {
++			cpu = hint->cpu_id;
++		}
++		processor_t candidate = processor_array[cpu];
++		if (candidate->processor_set == pset && candidate->state == PROCESSOR_IDLE &&
++		    candidate->is_recommended &&
++		    (!rt || processor_is_fast_track_candidate_for_realtime_thread(pset, candidate))) {
++			return candidate;
++		}
++		bit_clear(preferred, cpu);
++	}
++	return PROCESSOR_NULL;
++}
++
++/* csw_check_locked requests AST_PREEMPT. Recheck under the pset lock in
++ * thread_select before AST_REBALANCE. Never interrupt a fresh timeslice. */
++bool
++muyu_avoid_processor(processor_t processor, thread_t thread, ast_t reason)
++{
++	return muyu_prefer_fast_idle && (reason & AST_QUANTUM) && processor->cpu_id < 3 &&
++	       (thread->state & (TH_RUN | TH_WAIT | TH_SUSP | TH_IDLE | TH_TERMINATE)) == TH_RUN &&
++	       muyu_fast_idle_processor(processor->processor_set, PROCESSOR_NULL, thread) != PROCESSOR_NULL;
++}
++
++/* Called before clearing runq, at splsched with the single pset locked.
++ * Nothing here takes a queued thread lock. Keep an in-flight wake only for
++ * one short idle interval so a delayed IPI cannot reserve work indefinitely. */
++processor_t
++muyu_defer_target(processor_t processor, thread_t thread)
++{
++	if (processor->cpu_id >= 3 || !muyu_fast_thread(thread)) {
++		return PROCESSOR_NULL;
++	}
++	processor_set_t pset = processor->processor_set;
++	pset_assert_locked(pset);
++	processor_t dst = thread->chosen_processor;
++	if (dst != PROCESSOR_NULL && dst->cpu_id >= 3 && dst->cpu_id <= 7 &&
++	    dst->processor_set == pset && dst->state == PROCESSOR_DISPATCHING && dst->is_recommended &&
++	    bit_test(pset_available_cpumap(pset) & ~pset->perfcontrol_cpu_migration_bitmask, dst->cpu_id) &&
++	    mach_absolute_time() - thread->last_made_runnable_time < expecting_ipi_wfe_timeout_mt) {
++		return dst;
++	}
++	return muyu_fast_idle_processor(pset, PROCESSOR_NULL, thread);
++}
++
++/* With the shared winner left queued, compare only work runnable locally.
++ * Reserve the wake here, then perform it after thread_select drops the lock. */
++static inline thread_t
++muyu_local_thread(processor_t processor, thread_t prev, processor_t target, sched_ipi_type_t *ipi)
++{
++	if (target->state == PROCESSOR_IDLE) {
++		*ipi = sched_ipi_action(target, THREAD_NULL, SCHED_IPI_EVENT_REBALANCE);
++	}
++	run_queue_t bound = &processor->runq;
++	if (bound->count && (!prev || bound->highq > prev->sched_pri ||
++	    (bound->highq == prev->sched_pri && !processor->first_timeslice))) {
++		return run_queue_dequeue(bound, SCHED_HEADQ);
++	}
++	return prev;
++}
++#endif
++
+ /*
+  *	thread_select:
+  *
+@@ -2448,6 +2543,10 @@ thread_select(thread_t          thread,
+ 	    0, pset->pending_AST_URGENT_cpu_mask, 0, 0);
+ 
+ 	thread_select_outcome_t select_outcome = IDLE_NONE;
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++	processor_t muyu_target = PROCESSOR_NULL;
++	sched_ipi_type_t muyu_ipi = SCHED_IPI_NONE;
++#endif
+ 	__kdebug_only int loop_count = -1;
+ 
+ 	bool current_thread_can_keep_running = false;
+@@ -2473,6 +2572,7 @@ thread_select(thread_t          thread,
+ 	do {
+ 		loop_count++;
+ 		select_outcome = IDLE_NONE;
++		thread_t prev = THREAD_NULL;
+ 		thread_t new_thread = THREAD_NULL;
+ 
+ 		bool pending_AST_URGENT  = bit_test(pset->pending_AST_URGENT_cpu_mask, cpu_id);
+@@ -2596,6 +2696,7 @@ thread_select(thread_t          thread,
+ 			&& !affinity_mismatch
+ 			&& !bound_elsewhere
+ 			&& !avoid_processor);
++		prev = current_thread_can_keep_running ? thread : THREAD_NULL;
+ 		if (current_thread_can_keep_running) {
+ 			/*
+ 			 * This thread is eligible to keep running on this processor.
+@@ -2715,6 +2816,17 @@ thread_select(thread_t          thread,
+ 		/* OK, so we're not going to run the current thread. Look at the RT queue. */
+ 		if (ok_to_run_realtime_thread) {
+ pick_new_rt_thread:
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++			/* realtime_setrun requires unbound threads. Leave deadline ordering
++			 * to the RT queue and bypass the queue-nonempty retry on deferral. */
++			if (muyu_prefer_fast_idle && cpu_id < 3 && rt_runq_count(pset) > 0) {
++				muyu_target = muyu_defer_target(processor, rt_runq_first(&pset->rt_runq));
++				if (muyu_target != PROCESSOR_NULL) {
++					rt_clear_pending_spill(processor, 5);
++					goto muyu_deferred;
++				}
++			}
++#endif
+ 			/* sched_rt_choose_thread may drop and re-take the processor's pset lock. */
+ 			new_thread = sched_rt_choose_thread(processor);
+ 			pset_assert_locked(pset);
+@@ -2819,7 +2931,26 @@ send_followup_ipi_before_idle:
+ 		processor->deadline = RT_DEADLINE_NONE;
+ 
+ 		/* No RT threads, so let's look at the regular threads. */
+-		if ((new_thread = SCHED(choose_thread)(processor, MINPRI, current_thread_can_keep_running ? thread : THREAD_NULL, *reason)) != THREAD_NULL) {
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++		if (muyu_prefer_fast_idle && cpu_id < 3) {
++			new_thread = muyu_clutch_choose_thread(processor, prev, &muyu_target);
++		} else
++#endif
++		{
++			new_thread = SCHED(choose_thread)(processor, MINPRI, prev, *reason);
++		}
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++muyu_deferred:
++		if (muyu_target != PROCESSOR_NULL) {
++			new_thread = muyu_local_thread(processor, prev, muyu_target, &muyu_ipi);
++			processor->deadline = (new_thread && new_thread->sched_pri >= BASEPRI_RTQUEUES) ?
++			    new_thread->realtime.deadline : RT_DEADLINE_NONE;
++			if (!new_thread) {
++				break;
++			}
++		}
++#endif
++		if (new_thread != THREAD_NULL) {
+ 			if (new_thread != thread) {
+ 				/* Going to context-switch */
+ 				select_outcome = SELECT_NEW;
+@@ -2857,6 +2988,12 @@ send_followup_ipi_before_idle:
+ 				pset_unlock(pset);
+ 			}
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++			if (muyu_ipi != SCHED_IPI_NONE) {
++				sched_ipi_perform(muyu_target, muyu_ipi);
++			}
++#endif
++
+ 			KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_THREAD_SELECT) | DBG_FUNC_END,
+ 			    (uintptr_t)thread_tid(new_thread), pset->pending_AST_URGENT_cpu_mask, loop_count, select_outcome);
+ 			return new_thread;
+@@ -2975,6 +3112,13 @@ send_followup_ipi_before_idle:
+ 	processor->next_idle_short = SCHED(processor_balance)(processor, pset);
+ 	/* pset lock is dropped */
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++	if (muyu_target != PROCESSOR_NULL) {
++		processor->next_idle_short = expecting_ipi_wfe_timeout_mt != 0;
++		sched_ipi_perform(muyu_target, muyu_ipi);
++	}
++#endif
++
+ 	KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_THREAD_SELECT) | DBG_FUNC_END,
+ 	    (uintptr_t)thread_tid(processor->idle_thread), pset->pending_AST_URGENT_cpu_mask, loop_count, select_outcome);
+ 
+@@ -5109,6 +5253,14 @@ choose_processor(
+ 
+ 	assert3u(thread->sched_pri, <=, MAXPRI);
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__
++	/* Before both the idle hint and the RT preemption fast path. */
++	processor_t fast_idle = muyu_fast_idle_processor(pset, processor, thread);
++	if (fast_idle != PROCESSOR_NULL) {
++		return fast_idle;
++	}
++#endif
++
+ 	/*
+ 	 * At this point, we may have a processor hint, and we may have
+ 	 * an initial starting pset. If the hint is not in the pset, or
+@@ -6485,7 +6637,12 @@ processor_idle(
+ 			&& (processor->processor_primary == processor)
+ #endif /* CONFIG_SCHED_SMT */
+ 			) {
+-			if (rt_runq_count(pset)) {
++			if (rt_runq_count(pset)
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT
++			    /* A deferred RT head would otherwise immediately re-enter thread_select. */
++			    && !(muyu_prefer_fast_idle && processor->cpu_id < 3 && processor->next_idle_short && expecting_ipi_wfe_timeout_mt)
++#endif
++			    ) {
+ 				break_reason = IDLE_BREAK_RT_RUNQ;
+ 				break;
+ 			}
+diff --git a/osfmk/kern/sched_prim.h b/osfmk/kern/sched_prim.h
+index 9bab2da..b363d5b 100644
+--- a/osfmk/kern/sched_prim.h
++++ b/osfmk/kern/sched_prim.h
+@@ -101,6 +101,12 @@ extern void             sched_timebase_init(void);
+ 
+ extern bool             processor_is_fast_track_candidate_for_realtime_thread(processor_set_t pset, processor_t processor);
+ 
++#if CONFIG_SCHED_CLUTCH && !__AMP__ && !CONFIG_SCHED_SMT && !SCHED_TEST_HARNESS
++extern bool muyu_avoid_processor(processor_t processor, thread_t thread, ast_t reason);
++extern processor_t muyu_defer_target(processor_t processor, thread_t thread);
++extern thread_t muyu_clutch_choose_thread(processor_t processor, thread_t prev, processor_t *target);
++#endif
++
+ extern void             sched_check_spill(processor_set_t pset, thread_t thread);
+ 
+ extern bool             sched_thread_should_yield(processor_t processor, thread_t thread);
